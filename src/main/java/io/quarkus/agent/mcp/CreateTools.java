@@ -44,6 +44,9 @@ public class CreateTools {
     // Extensions: comma-separated list of extension short names
     private static final Pattern VALID_EXTENSIONS = Pattern.compile("^[a-zA-Z0-9._,:-]+$");
 
+    // Platform stream: 'streamId' or 'platformKey:streamId' (e.g. '3.15', 'io.quarkus.platform:3.15')
+    static final Pattern VALID_STREAM = Pattern.compile("^([a-zA-Z0-9._-]+:)?[a-zA-Z0-9._-]+$");
+
     // Cache which command is available -- doesn't change during the lifetime of the server
     private volatile String cachedCreateCommand;
 
@@ -72,6 +75,10 @@ public class CreateTools {
             @ToolArg(description = "Group ID of the target platform BOM (e.g. 'io.quarkus'). If omitted use 'io.quarkus'", required = false) String platformGroupId,
             @ToolArg(description = "Artifact ID of the target platform BOM", required = false) String platformArtifactId,
             @ToolArg(description = "Version of the target platform BOM", required = false) String platformVersion,
+            @ToolArg(description = "Platform stream to create the project with, resolved by the extension registry "
+                    + "client (e.g. '3.15' or 'io.quarkus.platform:3.15'). Requires the extension registry client. "
+                    + "Cannot be combined with quarkusVersion, platformGroupId, platformArtifactId or platformVersion.",
+                    required = false) String stream,
             @ToolArg(description = "If true, create the project directly in outputDir instead of a subdirectory. "
                     + "Set to true when the user asks to create the project 'here', 'in the current directory', "
                     + "or 'in this directory'. If omitted, auto-detects: when the outputDir name matches "
@@ -101,10 +108,23 @@ public class CreateTools {
             if (extensions != null && !extensions.isBlank() && !VALID_EXTENSIONS.matcher(extensions).matches()) {
                 return ToolResponse.error("Invalid extensions: must contain only letters, digits, dots, hyphens, commas, colons.");
             }
-            // Resolve version: explicit parameter > config property > latest (null)
+            boolean hasStream = stream != null && !stream.isBlank();
+            if (hasStream) {
+                if (!VALID_STREAM.matcher(stream).matches()) {
+                    return ToolResponse.error("Invalid stream: must be 'streamId' or 'platformKey:streamId' "
+                            + "(e.g. '3.15' or 'io.quarkus.platform:3.15').");
+                }
+                if (isSet(quarkusVersion) || isSet(platformGroupId) || isSet(platformArtifactId)
+                        || isSet(platformVersion)) {
+                    return ToolResponse.error("stream cannot be combined with quarkusVersion, platformGroupId, "
+                            + "platformArtifactId or platformVersion.");
+                }
+            }
+            // Resolve version: explicit parameter > config property > latest (null).
+            // A stream lets the registry pick the platform, so the configured default is not applied.
             String resolvedVersion = (quarkusVersion != null && !quarkusVersion.isBlank())
                     ? quarkusVersion
-                    : defaultQuarkusVersion.filter(v -> !v.isBlank()).orElse(null);
+                    : hasStream ? null : defaultQuarkusVersion.filter(v -> !v.isBlank()).orElse(null);
 
             if (resolvedVersion != null && !VALID_MAVEN_ID.matcher(resolvedVersion).matches()) {
                 return ToolResponse.error("Invalid quarkusVersion: must contain only letters, digits, dots, hyphens, underscores.");
@@ -128,7 +148,7 @@ public class CreateTools {
             }
 
             List<String> command = buildCommand(outDir, resolvedGroupId, resolvedArtifactId, extensions, buildTool,
-                    resolvedVersion, platformGroupId, platformArtifactId, platformVersion, noCode, noWrapper);
+                    resolvedVersion, platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
             LOG.infof("Creating Quarkus app: %s", String.join(" ", command));
 
             ProcessBuilder pb = new ProcessBuilder(command)
@@ -251,17 +271,21 @@ public class CreateTools {
 
     private List<String> buildCommand(File outputDir, String groupId, String artifactId,
             String extensions, String buildTool, String quarkusVersion, String platformGroupId,
-            String platformArtifactId, String platformVersion, boolean noCode, boolean noWrapper) {
+            String platformArtifactId, String platformVersion, String stream, boolean noCode, boolean noWrapper) {
         String cmd = resolveCreateCommand();
         return switch (cmd) {
             case "quarkus" -> buildQuarkusCliCommand("quarkus", groupId, artifactId, extensions, buildTool,
-                    quarkusVersion, noCode, noWrapper);
+                    quarkusVersion, platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
             case "mvn" -> buildMavenCommand(groupId, artifactId, extensions, buildTool, quarkusVersion,
-                    platformGroupId, platformArtifactId, platformVersion, noCode, noWrapper);
-            case "jbang" -> buildJBangCommand(groupId, artifactId, extensions, buildTool, quarkusVersion, noCode,
-                    noWrapper);
+                    platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
+            case "jbang" -> buildJBangCommand(groupId, artifactId, extensions, buildTool, quarkusVersion,
+                    platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
             default -> throw new IllegalStateException("Unexpected command: " + cmd);
         };
+    }
+
+    private static boolean isSet(String value) {
+        return value != null && !value.isBlank();
     }
 
     private String resolveCreateCommand() {
@@ -288,19 +312,22 @@ public class CreateTools {
     }
 
     private List<String> buildQuarkusCliCommand(String quarkusCmd, String groupId, String artifactId,
-            String extensions, String buildTool, String quarkusVersion, boolean noCode, boolean noWrapper) {
+            String extensions, String buildTool, String quarkusVersion, String platformGroupId,
+            String platformArtifactId, String platformVersion, String stream, boolean noCode, boolean noWrapper) {
         return buildCliStyleCommand(List.of(quarkusCmd), groupId, artifactId, extensions, buildTool, quarkusVersion,
-                noCode, noWrapper);
+                platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
     }
 
     private List<String> buildJBangCommand(String groupId, String artifactId,
-            String extensions, String buildTool, String quarkusVersion, boolean noCode, boolean noWrapper) {
+            String extensions, String buildTool, String quarkusVersion, String platformGroupId,
+            String platformArtifactId, String platformVersion, String stream, boolean noCode, boolean noWrapper) {
         return buildCliStyleCommand(List.of("jbang", "quarkus@quarkusio"), groupId, artifactId, extensions, buildTool,
-                quarkusVersion, noCode, noWrapper);
+                quarkusVersion, platformGroupId, platformArtifactId, platformVersion, stream, noCode, noWrapper);
     }
 
-    private List<String> buildCliStyleCommand(List<String> prefix, String groupId, String artifactId,
-            String extensions, String buildTool, String quarkusVersion, boolean noCode, boolean noWrapper) {
+    static List<String> buildCliStyleCommand(List<String> prefix, String groupId, String artifactId,
+            String extensions, String buildTool, String quarkusVersion, String platformGroupId,
+            String platformArtifactId, String platformVersion, String stream, boolean noCode, boolean noWrapper) {
         List<String> cmd = new ArrayList<>(prefix);
         cmd.add("create");
         cmd.add("app");
@@ -313,8 +340,15 @@ public class CreateTools {
         }
         cmd.add("--batch-mode");
 
-        if (quarkusVersion != null && !quarkusVersion.isBlank()) {
-            cmd.add("--platform-bom=io.quarkus:quarkus-bom:" + quarkusVersion);
+        String bomVersion = isSet(platformVersion) ? platformVersion : quarkusVersion;
+        if (isSet(stream)) {
+            cmd.add("--stream=" + stream);
+        } else if (isSet(bomVersion)) {
+            cmd.add("--platform-bom=" + (isSet(platformGroupId) ? platformGroupId : "io.quarkus") + ":"
+                    + (isSet(platformArtifactId) ? platformArtifactId : "quarkus-bom") + ":" + bomVersion);
+        } else if (isSet(platformGroupId) || isSet(platformArtifactId)) {
+            LOG.warn("platformGroupId/platformArtifactId ignored by the Quarkus CLI without platformVersion "
+                    + "or quarkusVersion");
         }
         if (extensions != null && !extensions.isBlank()) {
             cmd.add("--extension=" + extensions);
@@ -326,9 +360,9 @@ public class CreateTools {
         return cmd;
     }
 
-    private List<String> buildMavenCommand(String groupId, String artifactId,
+    static List<String> buildMavenCommand(String groupId, String artifactId,
             String extensions, String buildTool, String quarkusVersion, String platformGroupId,
-            String platformArtifactId, String platformVersion, boolean noCode, boolean noWrapper) {
+            String platformArtifactId, String platformVersion, String stream, boolean noCode, boolean noWrapper) {
         List<String> cmd = new ArrayList<>();
         cmd.add("mvn");
         String pluginGroupId = "io.quarkus.platform";
@@ -358,6 +392,9 @@ public class CreateTools {
             cmd.add("-DplatformVersion=" + platformVersion);
         } else if (quarkusVersion != null && !quarkusVersion.isBlank()) {
             cmd.add("-DplatformVersion=" + quarkusVersion);
+        }
+        if (isSet(stream)) {
+            cmd.add("-Dstream=" + stream);
         }
         if (extensions != null && !extensions.isBlank()) {
             cmd.add("-Dextensions=" + extensions);
