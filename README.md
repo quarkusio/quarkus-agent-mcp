@@ -414,7 +414,7 @@ Then start the MCP server with `AGENT_MCP_DOC_SEARCH_PG_HOST=<host>` (and `AGENT
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
-| `quarkus_create` | Create a new Quarkus app, auto-start in dev mode, generate AGENTS.md | `outputDir` (required), `groupId`, `artifactId`, `extensions`, `buildTool`, `quarkusVersion`, `noCode`, `noWrapper`, `createInCurrentDir` |
+| `quarkus_create` | Create a new Quarkus app, auto-start in dev mode, generate AGENTS.md | `outputDir` (required), `groupId`, `artifactId`, `extensions`, `buildTool`, `quarkusVersion`, `platformGroupId`, `platformArtifactId`, `platformVersion`, `stream`, `noCode`, `noWrapper`, `createInCurrentDir`, `httpPort`, `mavenProfiles` |
 
 ### Extension Skills
 
