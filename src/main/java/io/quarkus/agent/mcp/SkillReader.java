@@ -69,6 +69,7 @@ public class SkillReader {
 
     private static final String SKILLS_PATH_PREFIX = "META-INF/skills/";
     private static final String RAW_SKILL_PATH = "META-INF/quarkus-skill.md";
+    private static final String RAW_SKILL_MODULES_PREFIX = "META-INF/quarkus-skill/";
     private static final String EXTENSION_YAML_PATH = "META-INF/quarkus-extension.yaml";
     private static final String SKILL_FILE_NAME = "SKILL.md";
     private static final String SKILLS_ARTIFACT_ID = "quarkus-extension-skills";
@@ -211,12 +212,13 @@ public class SkillReader {
             Path m2Repo = resolveLocalMavenRepo(projectDir);
 
             // 1a: Scan core extension runtime JARs (io.quarkus) by version
-            for (SkillInfo skill : scanCoreExtensionSkills(version, m2Repo, metadataOnly)) {
+            for (SkillInfo skill : scanCoreExtensionSkills(version, m2Repo, metadataOnly, loadModules)) {
                 skillsByName.put(skill.name(), skill);
             }
 
             // 1b: Scan non-core extension runtime JARs (Quarkiverse, custom) from pom.xml
-            for (SkillInfo skill : scanNonCoreExtensionSkills(projectDir, m2Repo, metadataOnly, includeTransitive)) {
+            for (SkillInfo skill : scanNonCoreExtensionSkills(projectDir, m2Repo, metadataOnly, includeTransitive,
+                    loadModules)) {
                 skillsByName.putIfAbsent(skill.name(), skill);
             }
 
@@ -619,6 +621,17 @@ public class SkillReader {
      * via Jandex scanning.
      */
     static List<SkillInfo> scanCoreExtensionSkills(String version, Path m2Repo, boolean metadataOnly) {
+        return scanCoreExtensionSkills(version, m2Repo, metadataOnly, !metadataOnly);
+    }
+
+    /**
+     * Scans core Quarkus extension deployment JARs for skills with independent control over content and module loading.
+     *
+     * @param metadataOnly if true, only extract metadata — content will be null
+     * @param loadModules  if true, read module/reference .md files from {@code META-INF/quarkus-skill/}
+     */
+    static List<SkillInfo> scanCoreExtensionSkills(String version, Path m2Repo, boolean metadataOnly,
+            boolean loadModules) {
         Path quarkusDir = m2Repo.resolve("io/quarkus");
         if (!Files.isDirectory(quarkusDir)) {
             return List.of();
@@ -645,7 +658,7 @@ public class SkillReader {
                         .resolve(version).resolve(artifactId + DEV_SUFFIX + "-" + version + ".jar");
 
                 SkillInfo skill = composeSkillFromExtension(deploymentJar, runtimeJar, devJar,
-                        artifactId, metadataOnly);
+                        artifactId, metadataOnly, loadModules);
                 if (skill != null) {
                     skills.add(skill);
                 }
@@ -674,6 +687,17 @@ public class SkillReader {
      */
     static List<SkillInfo> scanNonCoreExtensionSkills(String projectDir, Path m2Repo, boolean metadataOnly,
             boolean includeTransitive) {
+        return scanNonCoreExtensionSkills(projectDir, m2Repo, metadataOnly, includeTransitive, !metadataOnly);
+    }
+
+    /**
+     * Scans non-core extension deployment JARs for skills with independent control over content and module loading.
+     *
+     * @param metadataOnly if true, only extract metadata — content will be null
+     * @param loadModules  if true, read module/reference .md files from {@code META-INF/quarkus-skill/}
+     */
+    static List<SkillInfo> scanNonCoreExtensionSkills(String projectDir, Path m2Repo, boolean metadataOnly,
+            boolean includeTransitive, boolean loadModules) {
         if (projectDir == null) {
             return List.of();
         }
@@ -710,7 +734,7 @@ public class SkillReader {
                 continue;
             }
             SkillInfo skill = composeSkillFromExtension(deploymentJar, runtimeJar, devJar,
-                    dep.artifactId(), metadataOnly);
+                    dep.artifactId(), metadataOnly, loadModules);
             if (skill != null) {
                 skills.add(skill);
                 LOG.debugf("Found skill from non-core extension %s", dep.artifactId());
@@ -726,6 +750,17 @@ public class SkillReader {
      */
     static SkillInfo composeSkillFromExtension(Path deploymentJar, Path runtimeJar, Path devJar,
             String artifactId, boolean metadataOnly) {
+        return composeSkillFromExtension(deploymentJar, runtimeJar, devJar, artifactId, metadataOnly, !metadataOnly);
+    }
+
+    /**
+     * Composes a skill from an extension's JARs with independent control over content and module loading.
+     *
+     * @param metadataOnly if true, only extract metadata — content will be null
+     * @param loadModules  if true, read module/reference .md files from {@code META-INF/quarkus-skill/}
+     */
+    static SkillInfo composeSkillFromExtension(Path deploymentJar, Path runtimeJar, Path devJar,
+            String artifactId, boolean metadataOnly, boolean loadModules) {
         if (!Files.isRegularFile(deploymentJar)) {
             return null;
         }
@@ -748,9 +783,10 @@ public class SkillReader {
             String skillName = artifactId;
             String description = meta != null ? meta.description : null;
             List<String> categories = meta != null ? meta.categories : null;
+            Map<String, String> modules = loadModules ? readExtensionModules(depJar) : null;
 
             if (metadataOnly) {
-                return new SkillInfo(skillName, description, null, SkillMode.ENHANCE, categories, null);
+                return new SkillInfo(skillName, description, null, SkillMode.ENHANCE, categories, modules);
             }
 
             String rawSkill;
@@ -760,11 +796,56 @@ public class SkillReader {
 
             List<McpToolInfo> tools = discoverMcpTools(depJar, runtimeJar, devJar);
             String content = composeContent(rawSkill, meta, tools, skillName);
-            return new SkillInfo(skillName, description, content, SkillMode.ENHANCE, categories, null);
+            return new SkillInfo(skillName, description, content, SkillMode.ENHANCE, categories, modules);
         } catch (IOException e) {
             LOG.debugf("Failed to compose skill from %s: %s", deploymentJar, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Reads module/reference .md files from {@code META-INF/quarkus-skill/} in a deployment JAR,
+     * keyed by their path in that directory (e.g. {@code references/testing.md}).
+     *
+     * @return the modules, or null if there are none
+     */
+    static Map<String, String> readExtensionModules(JarFile jar) {
+        Map<String, String> modules = new LinkedHashMap<>();
+        Enumeration<JarEntry> entries = jar.entries();
+        while (entries.hasMoreElements()) {
+            JarEntry entry = entries.nextElement();
+            String entryName = entry.getName();
+            if (!entryName.startsWith(RAW_SKILL_MODULES_PREFIX) || !entryName.endsWith(".md")) {
+                continue;
+            }
+            String modulePath = entryName.substring(RAW_SKILL_MODULES_PREFIX.length());
+            if (modulePath.substring(modulePath.lastIndexOf('/') + 1).equalsIgnoreCase(SKILL_FILE_NAME)) {
+                // A SKILL.md file is never a module
+                continue;
+            }
+            if (!isSafeModulePath(modulePath)) {
+                LOG.debugf("Ignoring skill module %s in %s", entryName, jar.getName());
+                continue;
+            }
+            try (InputStream is = jar.getInputStream(entry)) {
+                modules.put(modulePath, new String(is.readAllBytes(), StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                LOG.debugf("Failed to read skill module %s in %s: %s", entryName, jar.getName(), e.getMessage());
+            }
+        }
+        return modules.isEmpty() ? null : modules;
+    }
+
+    /**
+     * Rejects module paths with a {@code ..} segment.
+     */
+    static boolean isSafeModulePath(String modulePath) {
+        for (String segment : modulePath.split("/")) {
+            if (segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
