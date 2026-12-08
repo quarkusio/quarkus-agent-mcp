@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import org.junit.jupiter.api.Test;
@@ -1585,6 +1586,59 @@ class SkillReaderTest {
                 deploymentJar, Path.of("/nonexistent.jar"), null, "quarkus-vertx", false);
 
         assertNull(skill);
+    }
+
+    @Test
+    void composeSkillFromExtensionLoadsModulesFromDeploymentJar() throws Exception {
+        Path depDir = tempDir.resolve("deployment");
+        Path deploymentJar = createDeploymentJar(depDir, "quarkus-custom-deployment-1.0.jar",
+                "### Overview\nSee [testing](references/testing.md).",
+                Map.of("META-INF/quarkus-skill/references/testing.md", "# Testing\nUse @QuarkusTest.",
+                        "META-INF/quarkus-skill/references/config.md", "# Config",
+                        "META-INF/quarkus-skill/references/notes.txt", "not markdown",
+                        "META-INF/quarkus-skill/SKILL.md", "# Not a module",
+                        "META-INF/quarkus-skill/references/skill.md", "# Not a module either",
+                        "META-INF/quarkus-skill/../escape.md", "# Escape"));
+
+        SkillReader.SkillInfo skill = SkillReader.composeSkillFromExtension(
+                deploymentJar, Path.of("/nonexistent.jar"), null, "quarkus-custom", false, true);
+
+        assertNotNull(skill);
+        assertNotNull(skill.modules());
+        assertEquals("# Testing\nUse @QuarkusTest.", skill.modules().get("references/testing.md"));
+        assertEquals("# Config", skill.modules().get("references/config.md"));
+        assertEquals(Set.of("references/testing.md", "references/config.md"), skill.modules().keySet());
+        assertTrue(skill.content().contains("### Overview"));
+    }
+
+    @Test
+    void composeSkillFromExtensionSkipsModulesWhenLoadModulesFalse() throws Exception {
+        Path depDir = tempDir.resolve("deployment");
+        Path deploymentJar = createDeploymentJar(depDir, "quarkus-custom-deployment-1.0.jar",
+                "### Overview",
+                Map.of("META-INF/quarkus-skill/references/testing.md", "# Testing"));
+
+        SkillReader.SkillInfo skill = SkillReader.composeSkillFromExtension(
+                deploymentJar, Path.of("/nonexistent.jar"), null, "quarkus-custom", false, false);
+
+        assertNotNull(skill);
+        assertNull(skill.modules());
+        assertTrue(skill.content().contains("### Overview"));
+    }
+
+    private Path createDeploymentJar(Path dir, String fileName, String rawSkill, Map<String, String> entries)
+            throws Exception {
+        Files.createDirectories(dir);
+        Path jarPath = dir.resolve(fileName);
+        try (JarOutputStream jos = new JarOutputStream(new FileOutputStream(jarPath.toFile()))) {
+            jos.putNextEntry(new JarEntry("META-INF/quarkus-skill.md"));
+            jos.write(rawSkill.getBytes(StandardCharsets.UTF_8));
+            for (Map.Entry<String, String> e : entries.entrySet()) {
+                jos.putNextEntry(new JarEntry(e.getKey()));
+                jos.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return jarPath;
     }
 
     // --- Non-core extension scanning tests (runtime JARs) ---

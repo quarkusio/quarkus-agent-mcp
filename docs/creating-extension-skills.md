@@ -134,6 +134,8 @@ In the **Worker** session, ask it to move the validated skill into your extensio
 
 No `pom.xml` changes are needed - the Quarkus build discovers skill files automatically.
 
+If the skill has reference files (for example `references/testing.md`), move them from `~/.quarkus/skills/quarkus-my-extension/` to `my-extension/deployment/src/main/resources/META-INF/quarkus-skill/`, keeping their relative path. Only `.md` files are picked up. Link to them by their path inside `quarkus-skill/`, for example `references/testing.md`. Agents load them with `quarkus_skills` and `module='references/testing.md'`.
+
 ## Tips for better skills
 
 - **Test multiple prompts.** One prompt won't catch all rough edges. Try 2-3 of increasing complexity - basic CRUD, multi-extension integration, and something that hits a non-obvious config or edge case.
